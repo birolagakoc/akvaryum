@@ -49,7 +49,9 @@ await pool.query(`
     session_hash text UNIQUE, expires_at timestamptz,
     PRIMARY KEY (teacher, class_id, fish_id)
   );
-  ALTER TABLE student_access ADD COLUMN IF NOT EXISTS feeding jsonb
+  ALTER TABLE student_access ADD COLUMN IF NOT EXISTS feeding jsonb,
+  ADD COLUMN IF NOT EXISTS tasks jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS feed_credits integer NOT NULL DEFAULT 0
 `);
 function fail(status,message) { throw Object.assign(new Error(message),{status}); }
 const digest = token => createHash('sha256').update(token).digest('hex');
@@ -88,6 +90,7 @@ async function feedStudent(token) {
     const {rows:[student]} = await client.query(`SELECT a.*,t.classroom_state FROM student_access a
       JOIN teachers t ON t.username=a.teacher WHERE a.session_hash=$1 AND a.expires_at>now() FOR UPDATE OF a`,[digest(token)]);
     if (!student) fail(401,'Öğrenci girişi yapın.');
+    if (student.feed_credits < 1) fail(403,'Yem hakkı için önce bir görevi tamamla.');
     const key = classKey(student.teacher,student.class_id);
     const fish = JSON.parse(student.classroom_state[key] || '[]').find(item => item.id === student.fish_id);
     if (!fish) fail(404,'Öğrenci kaydı bulunamadı.');
@@ -105,15 +108,24 @@ async function feedStudent(token) {
       }
       const feeding = {lastFedAt:now,lastGrowthFeedDay:day,dailyFeedStreak:streak,growthLevel:level,
         size,targetSize:size,health:Math.min(100,(fish.health ?? 100)+35)};
-      await client.query('UPDATE student_access SET feeding=$1 WHERE teacher=$2 AND class_id=$3 AND fish_id=$4',
-        [JSON.stringify(feeding),student.teacher,student.class_id,student.fish_id]);
+      student.feeding = feeding;
     }
+    await client.query('UPDATE student_access SET feeding=$1, feed_credits=feed_credits-1 WHERE teacher=$2 AND class_id=$3 AND fish_id=$4',
+      [JSON.stringify(student.feeding || {}),student.teacher,student.class_id,student.fish_id]);
+
     await client.query('COMMIT');
     return {};
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
   } finally { client.release(); }
+}
+
+async function completeStudentTask(token, req) {
+  const {taskId} = await body(req);
+  const result = await pool.query("UPDATE student_access SET tasks=(SELECT jsonb_agg(CASE WHEN item->>'id'=$1 AND item->>'status'='assigned' THEN jsonb_set(item,'{status}','\"completed\"'::jsonb) ELSE item END) FROM jsonb_array_elements(tasks) item), feed_credits=feed_credits+1 WHERE session_hash=$2 AND expires_at>now() AND EXISTS(SELECT 1 FROM jsonb_array_elements(tasks) item WHERE item->>'id'=$1 AND item->>'status'='assigned') RETURNING tasks,feed_credits",[taskId,digest(token)]);
+  if (!result.rowCount) fail(409,'Görev bulunamadı veya zaten tamamlandı.');
+  return result.rows[0];
 }
 
 function studentFish(state, teacher, classId, fishId) {
@@ -147,13 +159,18 @@ async function studentApi(req, res, route) {
     return {};
   }
   if (req.method === 'POST' && route === '/api/student/feed') return feedStudent(cookie);
+  if (req.method === 'POST' && route === '/api/student/complete-task') return completeStudentTask(cookie,req);
   if (req.method === 'GET' && route === '/api/student/me') {
     const {rows:[row]} = await pool.query(`SELECT a.teacher,a.class_id,a.fish_id,t.classroom_state
       FROM student_access a JOIN teachers t ON t.username=a.teacher
       WHERE a.session_hash=$1 AND a.expires_at>now()`,[digest(cookie)]);
     if (!row) fail(401,'Öğrenci girişi yapın.');
     await applyFeeding(row.classroom_state,row.teacher);
-    return studentFish(row.classroom_state,row.teacher,row.class_id,row.fish_id);
+    const profile = studentFish(row.classroom_state,row.teacher,row.class_id,row.fish_id);
+    const {rows:[access]} = await pool.query('SELECT tasks,feed_credits FROM student_access WHERE session_hash=$1',[digest(cookie)]);
+    profile.tasks = Array.isArray(access?.tasks) ? access.tasks : [];
+    profile.feedCredits = Number.isInteger(access?.feed_credits) ? access.feed_credits : 0;
+    return profile;
   }
   fail(404,'Bulunamadı.');
 }
@@ -189,6 +206,17 @@ async function api(req,res,route) {
   const {rows:[session]} = await pool.query('SELECT username FROM sessions WHERE token_hash=$1 AND expires_at>now()',[digest(token)]);
   if (!session) fail(401,'Oturum açmanız gerekiyor.');
   const key = session.username;
+  if (route === '/api/assign-task' && req.method === 'POST') {
+    const {classId,fishId,task} = await body(req);
+    const labels = {reading:'Kitap oku',homework:'Ödevini yap',review:'Konu tekrarı'};
+    if (!labels[task]) fail(400,'Görev seçimi geçersiz.');
+    const {rows:[owner]} = await pool.query('SELECT classroom_state FROM teachers WHERE username=$1',[key]);
+    studentFish(owner.classroom_state,key,classId,fishId);
+    const result = await pool.query('UPDATE student_access SET tasks=tasks || $1::jsonb WHERE teacher=$2 AND class_id=$3 AND fish_id=$4 RETURNING fish_id',
+      [JSON.stringify([{id:randomBytes(8).toString('hex'),type:task,label:labels[task],status:'assigned'}]),key,classId,fishId]);
+    if (!result.rowCount) fail(400,'Önce öğrenci için giriş kodu oluşturun.');
+    return {message:'Görev atandı: '+labels[task]};
+  }
   if (route === '/api/student-code' && req.method === 'POST') {
     const {classId,fishId} = await body(req);
     if (typeof classId !== 'string' || typeof fishId !== 'string') fail(400,'Öğrenci seçin.');

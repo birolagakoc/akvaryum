@@ -473,12 +473,33 @@ h1 { margin: 0; font-size: 1.12rem; font-weight: 570; letter-spacing: 0; }
 
 .student-panel { width: min(100%, 1200px); }
 .student-panel .aquarium { height: 58vh; min-height: 300px; margin: 16px 0; }
-.student-swimmer { position: absolute; z-index: 5; transform: translate(-50%, -50%); animation: student-swim 8s ease-in-out infinite alternate; }
-.student-swimmer img { display: block; max-width: 22vw; }
+.student-swimmer { position: absolute; z-index: 5; transform: translate(-50%, -50%); will-change: left, top; }
+.student-fish-image {
+  position: absolute;
+  inset: 0 auto auto 0;
+  transform: translate(-50%, -50%);
+  transform-origin: center;
+  filter: drop-shadow(0 10px 8px rgba(0, 18, 22, 0.4));
+  will-change: transform;
+}
+.student-fish-image .fish-body-image { --tail-start: var(--student-tail-start); }
+.student-fish-image .fish-tail-image { --tail-start: var(--student-tail-start); }
 .student-swimmer.own-fish { z-index: 7; }
 .own-fish strong { display: block; width: max-content; max-width: 100%; margin: auto; padding: 2px 5px; background: #102923; color: white; font-size: .78rem; border-radius: 4px; }
-@keyframes student-swim {
-  from { transform: translate(-60%, -54%); }
-  to { transform: translate(-40%, -46%); }
+@keyframes student-body {
+  from { margin-top: -1px; }
+  to { margin-top: 2px; }
 }
-@media (prefers-reduced-motion: reduce) { .student-swimmer { animation: none; } }
+@keyframes student-tail {
+  from { filter: drop-shadow(0 10px 8px rgba(0, 18, 22, 0.38)) saturate(1); }
+  to { filter: drop-shadow(0 10px 8px rgba(0, 18, 22, 0.38)) saturate(1.08); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .student-fish-image { animation: none; will-change: auto; }
+  .student-fish-image .fish-image-layer { animation: none; }
+  .student-swimmer { will-change: auto; }
+}
+.task-assignment { grid-column: 1 / -1; }
+.task-status { grid-column: 1 / -1; color: var(--green); }
+.student-tasks { display: grid; gap: 8px; margin: 12px 0; }
+.student-task { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px; background: #101817; border: 1px solid var(--line); border-radius: 6px; }

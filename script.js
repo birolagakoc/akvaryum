@@ -258,6 +258,7 @@ function serializeFish(fish) {
     dailyFeedStreak: fish.dailyFeedStreak,
     lastGrowthFeedDay: fish.lastGrowthFeedDay,
     completedTasks: fish.completedTasks,
+    assignedTasks: fish.assignedTasks ?? [],
     health: fish.health,
     lastFedAt: fish.lastFedAt,
     x: fish.x,
@@ -570,6 +571,26 @@ function createStudentRow(fish) {
   const progress = document.createElement('small');
   item.append(name, meta, progress);
   if (isViewingOwnAquarium()) {
+    const taskSelect = document.createElement('select');
+    taskSelect.className = 'task-assignment';
+    [['reading','Kitap oku'],['homework','Ödevini yap'],['review','Konu tekrarı']].forEach(([key,label]) => {
+      const option = document.createElement('option'); option.value = key; option.textContent = label; taskSelect.append(option);
+    });
+    const assign = document.createElement('button'); assign.type = 'button'; assign.textContent = 'Görev ata';
+    const taskStatus = document.createElement('small'); taskStatus.className = 'task-status';
+    assign.addEventListener('click', async () => {
+      assign.disabled = true;
+      try {
+        saveCurrentAquarium();
+        if (!await flushChanges()) throw new Error('Kayıt tamamlanamadı.');
+        const result = await api('assign-task', {classId:currentClassId,fishId:fish.id,task:taskSelect.value});
+        taskStatus.textContent = result.message;
+      } catch(error) { taskStatus.textContent = error.message; }
+      finally { assign.disabled = false; }
+    });
+    item.append(taskSelect, assign, taskStatus);
+  }
+  if (isViewingOwnAquarium()) {
     const issueCode = document.createElement('button');
     issueCode.type = 'button';
     issueCode.className = 'issue-code';
@@ -732,12 +753,22 @@ classForm.addEventListener('submit', (event) => {
   switchClassroom(nextClassId);
 });
 
-fishForm.addEventListener('submit', (event) => {
+fishForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!isViewingOwnAquarium()) return;
   const name = fishNameInput.value.trim();
   if (!name) return;
+  const previousCount = fishList.length;
   createFish(name, fishTypeInput.value);
+  const saved = await flushChanges();
+  if (!saved) {
+    if (fishList.length > previousCount) {
+      const fish = fishList.pop();
+      fish.element?.remove();
+      updateHud();
+    }
+    return;
+  }
   fishNameInput.value = '';
   fishNameInput.focus();
 });
