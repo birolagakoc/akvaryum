@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
+    <p id="storage-warning" role="alert" hidden></p>
     <section id="auth-screen" class="auth-screen">
       <div class="auth-panel">
         <div class="auth-brand">
@@ -30,6 +31,7 @@
           <p id="auth-error" class="auth-error" role="alert"></p>
           <button id="auth-submit" type="submit">Giriş Yap</button>
         </form>
+        <a class="entry-link" href="/ogrenci">Öğrenci girişi</a>
       </div>
     </section>
 
@@ -80,15 +82,13 @@
           <button type="submit">Öğrenci Balığı Ekle</button>
         </form>
 
-        <div class="actions">
-          <button id="feed-all" class="feed-all">Bugünün Sınıf Yemini Ver</button>
-        </div>
-
         <section class="classroom-panel" aria-label="Sınıf takip listesi">
           <div class="classroom-panel-title">
             <span>Öğrenci Balıkları</span>
             <strong id="class-goal">0/0</strong>
           </div>
+          <label class="student-filter"><input type="checkbox" id="waiting-only" /> Bugün yem bekleyenler</label>
+          <p id="student-empty" class="student-empty" hidden></p>
           <div id="student-list" class="student-list"></div>
         </section>
 
@@ -117,6 +117,7 @@
           <div id="view-status" class="live-status"><span></span> Kendi akvaryumun</div>
         </div>
 
+        <p id="aquarium-error" role="alert" hidden>Bu sınıfın kaydı okunamadı. Mevcut verileri korumak için öğrenci işlemleri durduruldu.</p>
         <div id="aquarium" class="aquarium" aria-live="polite">
           <div class="water-caustics"></div>
           <div class="glass-reflection"></div>

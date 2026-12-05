@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Öğrenci Girişi · Sınıf Akvaryumu</title><link rel="stylesheet" href="/styles.css">
+<script src="/ogrenci.js" defer></script></head>
+<body><main class="auth-screen"><section class="auth-panel">
+<p class="eyebrow">SINIF AKVARYUMU</p>
+<h1 id="heading">Öğrenci girişi</h1>
+<form class="auth-form" id="login">
+<label for="code">Öğretmeninin verdiği giriş kodu</label>
+<input id="code" type="password" required autocomplete="current-password" maxlength="32" spellcheck="false">
+<button>Akvaryuma gir</button>
+</form>
+<section id="student-view" hidden>
+<div class="aquarium" id="student-aquarium" aria-label="Sınıf akvaryumu">
+  <div class="water-caustics"></div><div class="glass-reflection"></div>
+  <div class="suspended-particles"></div><div class="bubble bubble-1"></div><div class="bubble bubble-4"></div>
+  <img class="shell-cluster shell-left" src="/assets/seashells.png" alt="">
+  <div id="school"></div>
+</div>
+<button id="feed" type="button">Balığıma yem ver</button>
+<p id="feeding" role="status"></p><p id="growth"></p>
+<button id="logout" type="button">Çıkış yap</button>
+</section>
+<p id="message" class="auth-error" role="alert"></p>
+<a class="entry-link" href="/">Öğretmen girişi</a>
+</section></main></body></html>

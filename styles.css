@@ -177,7 +177,10 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
 .student-item:hover { background: #13211e; }
 .student-item strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.84rem; }
 .student-item span, .student-item small { grid-column: 1 / 2; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font-size: 0.68rem; font-style: normal; font-weight: 500; }
-.student-item em { grid-column: 2 / 3; grid-row: 1 / 4; align-self: center; padding: 5px 7px; color: #07130e; background: var(--green); border-radius: 5px; font-size: 0.68rem; font-style: normal; font-weight: 800; cursor: pointer; }
+.student-filter { display: flex; align-items: center; gap: 6px; margin-top: 8px; color: var(--ink); font-size: 0.78rem; cursor: pointer; }
+.student-filter input { accent-color: var(--green); }
+.student-item[hidden] { display: none; }
+.student-feed { grid-column: 2 / 3; grid-row: 1 / 4; align-self: center; padding: 5px 7px; color: #07130e; background: var(--green); border-radius: 5px; font-size: 0.68rem; font-style: normal; font-weight: 800; cursor: pointer; }
 .task-row { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-top: 6px; }
 .task-button { min-height: 28px; padding: 5px 6px; color: #cfe2dc; background: #17211f; border: 1px solid rgba(115, 198, 159, 0.2); border-radius: 5px; font-size: 0.66rem; }
 .task-button:hover { background: #20312d; }
@@ -461,3 +464,21 @@ h1 { margin: 0; font-size: 1.12rem; font-weight: 570; letter-spacing: 0; }
 @media (prefers-reduced-motion: reduce) {
   .water-caustics, .suspended-particles, .bubble, .cleaning-bubbles span, .fish-image-layer, .fish-mouth { animation: none; }
 }
+
+.entry-link { display: inline-block; margin-top: 12px; color: var(--green); }
+.auth-form[hidden] { display: none; }
+.issue-code, .student-item output { grid-column: 1 / -1; }
+.issue-code { color: var(--ink); background: #17211f; font-size: .75rem; }
+.student-item output { overflow-wrap: anywhere; }
+
+.student-panel { width: min(100%, 1200px); }
+.student-panel .aquarium { height: 58vh; min-height: 300px; margin: 16px 0; }
+.student-swimmer { position: absolute; z-index: 5; transform: translate(-50%, -50%); animation: student-swim 8s ease-in-out infinite alternate; }
+.student-swimmer img { display: block; max-width: 22vw; }
+.student-swimmer.own-fish { z-index: 7; }
+.own-fish strong { display: block; width: max-content; max-width: 100%; margin: auto; padding: 2px 5px; background: #102923; color: white; font-size: .78rem; border-radius: 4px; }
+@keyframes student-swim {
+  from { transform: translate(-60%, -54%); }
+  to { transform: translate(-40%, -46%); }
+}
+@media (prefers-reduced-motion: reduce) { .student-swimmer { animation: none; } }

@@ -1,0 +1,9 @@
+{
+  "dependencies": {
+    "embedded-postgres": "^19.0.0-beta.20",
+    "pg": "^8.23.1"
+  },
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}

@@ -21,19 +21,25 @@ const viewStatus = document.getElementById('view-status');
 const fishForm = document.getElementById('fish-form');
 const fishNameInput = document.getElementById('fish-name');
 const fishTypeInput = document.getElementById('fish-type');
-const feedAllButton = document.getElementById('feed-all');
 const studentListEl = document.getElementById('student-list');
+const waitingOnly = document.getElementById('waiting-only');
+const studentEmpty = document.getElementById('student-empty');
 const classGoalEl = document.getElementById('class-goal');
 const fishCountEl = document.getElementById('fish-count');
 const largestFishEl = document.getElementById('largest-fish');
 const statusTextEl = document.getElementById('status-text');
 
 const ACCOUNTS_KEY = 'aquarium.accounts.v1';
-const SESSION_KEY = 'aquarium.session.v1';
 const DEFAULT_CLASS_ID = 'default';
 const fishList = [];
-const foodPellets = [];
-const memoryStorage = new Map();
+let ownState = {};
+let visitState = {};
+let members = new Map();
+let revision = 0;
+let dirty = false;
+let pendingSave = null;
+let conflict = false;
+let visitRequest = 0;
 const HUNGER_LIMIT_MS = 10 * 60 * 1000;
 const STARVE_DEATH_MS = 24 * 60 * 60 * 1000;
 const MAX_SIZE = 1.5;
@@ -42,12 +48,6 @@ const BASE_GROWTH_DAYS = 7;
 const GROWTH_DAYS_STEP = 3;
 const BASE_GROWTH_AMOUNT = 0.06;
 const GROWTH_ANIMATION_SPEED = 0.0008;
-const REWARD_GLOW_MS = 9000;
-const TASK_TYPES = [
-  { key: 'homework', label: 'Ödev' },
-  { key: 'reading', label: 'Okuma' },
-  { key: 'helping', label: 'Yardım' },
-];
 const AQUARIUM_THEMES = ['starfish', 'rocky', 'coral', 'planted'];
 
 let authMode = 'login';
@@ -65,28 +65,50 @@ const FISH_TYPES = {
   guppy: { name: 'Lepistes', image: 'assets/guppy.png', width: 142, ratio: 1.5, tailStart: '58%', mouth: ['5%', '50%', '3.5%'] },
 };
 
+const storageWarning = document.getElementById('storage-warning');
+const aquariumError = document.getElementById('aquarium-error');
+
+async function api(path, payload) {
+  const response = await fetch('/api/' + path, payload === undefined ? {} : {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+  });
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.error), {status: response.status});
+  return data;
+}
+
 function storageGet(key) {
-  try {
-    return localStorage.getItem(key);
-  } catch (error) {
-    return memoryStorage.get(key) || null;
-  }
+  const state = viewedUser && !isViewingOwnAquarium() ? visitState : ownState;
+  return Object.hasOwn(state, key) ? state[key] : null;
 }
 
 function storageSet(key, value) {
-  try {
-    localStorage.setItem(key, value);
-  } catch (error) {
-    memoryStorage.set(key, value);
-  }
+  if (ownState[key] === value) return;
+  ownState[key] = value;
+  dirty = true;
 }
 
-function storageRemove(key) {
-  try {
-    localStorage.removeItem(key);
-  } catch (error) {
-    memoryStorage.delete(key);
-  }
+function flushChanges() {
+  if (pendingSave) return pendingSave;
+  if (conflict) return Promise.resolve(false);
+  pendingSave = (async () => {
+    try {
+      while (dirty) {
+        dirty = false;
+        const saved = await api('state', {revision, state: ownState});
+        revision = saved.revision;
+      }
+      storageWarning.hidden = true;
+      return true;
+    } catch (error) {
+      dirty = true;
+      conflict = error.status === 409;
+      storageWarning.textContent = error.message || 'Sunucu kaydı tamamlanamadı.';
+      storageWarning.hidden = false;
+      return false;
+    }
+  })().finally(() => { pendingSave = null; });
+  return pendingSave;
 }
 
 function createId() {
@@ -124,11 +146,20 @@ async function hashPassword(password) {
   return simpleHash(password);
 }
 
-function getAccounts() {
-  try {
-    return JSON.parse(storageGet(ACCOUNTS_KEY) || '{}');
-  } catch (error) {
-    return {};
+async function importLegacyState(userKey, password) {
+  const raw = localStorage.getItem(ACCOUNTS_KEY);
+  if (!raw) return;
+  const account = JSON.parse(raw)?.[userKey];
+  if (!account || (account.passwordHash !== await hashPassword(password) &&
+      account.passwordHash !== simpleHash(password))) return;
+  if (!window.confirm('Bu tarayıcıdaki eski sınıflarınızı PostgreSQL hesabınıza aktarmak ister misiniz?')) return;
+  const classKey = classroomListKey(userKey);
+  const classes = JSON.parse(localStorage.getItem(classKey) || '[]');
+  const keys = [classKey, selectedClassKey(userKey), legacyAquariumStorageKey(userKey),
+    aquariumStorageKey(userKey), ...classes.map(item => aquariumStorageKey(userKey, item.id))];
+  for (const key of keys) {
+    const value = localStorage.getItem(key);
+    if (value !== null) storageSet(key, value);
   }
 }
 
@@ -188,9 +219,9 @@ function applyClassroomTheme() {
   aquarium.dataset.theme = getCurrentClassroom().theme || 'classic';
 }
 
-function refreshClassrooms() {
+function refreshClassrooms(userKey = currentUser.key) {
   if (!currentUser) return;
-  const classrooms = getClassrooms(currentUser.key);
+  const classrooms = getClassrooms(userKey);
   if (!classrooms.some((classroom) => classroom.id === currentClassId)) currentClassId = classrooms[0].id;
   classSelect.replaceChildren();
   classrooms.forEach((classroom) => {
@@ -211,8 +242,8 @@ function setAuthMode(mode) {
 }
 
 function clearAquarium() {
+  studentListEl.replaceChildren();
   fishList.splice(0).forEach((fish) => fish.element?.remove());
-  foodPellets.splice(0).forEach((pellet) => pellet.element.remove());
   updateHud();
 }
 
@@ -260,9 +291,10 @@ function getTaskDayKey() {
 }
 
 function saveCurrentAquarium() {
-  if (!currentUser || viewedUser?.key !== currentUser.key) return;
+  if (!currentUser || viewedUser?.key !== currentUser.key || !aquariumError.hidden) return;
   storageSet(aquariumStorageKey(currentUser.key, currentClassId), JSON.stringify(fishList.map(serializeFish)));
   storageSet(selectedClassKey(currentUser.key), currentClassId);
+  void flushChanges();
 }
 
 function isViewingOwnAquarium() {
@@ -276,16 +308,14 @@ function setOwnerControlsEnabled(enabled) {
   classForm.querySelectorAll('input, select, button').forEach((control) => {
     control.disabled = !enabled;
   });
-  feedAllButton.disabled = !enabled;
   returnOwnButton.hidden = enabled;
 }
 
 function refreshMemberList() {
-  const accounts = getAccounts();
-  const members = Object.entries(accounts).filter(([key]) => key !== currentUser?.key);
+  const otherMembers = [...members].filter(([key]) => key !== currentUser?.key);
   memberSelect.replaceChildren();
 
-  if (members.length === 0) {
+  if (otherMembers.length === 0) {
     const option = document.createElement('option');
     option.value = '';
     option.textContent = 'Henüz başka üye yok';
@@ -295,7 +325,7 @@ function refreshMemberList() {
     return;
   }
 
-  members.forEach(([key, account]) => {
+  otherMembers.forEach(([key, account]) => {
     const option = document.createElement('option');
     option.value = key;
     option.textContent = account.displayName;
@@ -420,22 +450,27 @@ function seedAquarium() {
 
 function loadAquarium(owner) {
   clearAquarium();
-  let savedFish = [];
+  aquariumError.hidden = true;
+  let savedFish;
   try {
-    const saved = storageGet(aquariumStorageKey(owner.key, currentClassId));
-    const legacySaved = currentClassId === DEFAULT_CLASS_ID ? storageGet(legacyAquariumStorageKey(owner.key)) : null;
-    savedFish = JSON.parse(saved || legacySaved || '[]');
-  } catch (error) {
-    savedFish = [];
-  }
-
-  if (!Array.isArray(savedFish) || savedFish.length === 0) {
-    if (owner.key === currentUser.key && currentClassId === DEFAULT_CLASS_ID) seedAquarium();
+    const saved = storageGet(aquariumStorageKey(owner.key, currentClassId), true)
+      ?? (currentClassId === DEFAULT_CLASS_ID ? storageGet(legacyAquariumStorageKey(owner.key), true) : null);
+    if (saved === null) {
+      if (owner.key === currentUser.key && currentClassId === DEFAULT_CLASS_ID) seedAquarium();
+      return;
+    }
+    savedFish = JSON.parse(saved);
+    if (!Array.isArray(savedFish) || !savedFish.every((data) =>
+      typeof data?.name === 'string' && data.name && Object.hasOwn(FISH_TYPES, data.typeKey))) {
+      throw new Error('Geçersiz akvaryum kaydı');
+    }
+  } catch {
+    aquariumError.hidden = false;
+    fishForm.querySelectorAll('input, select, button').forEach((control) => { control.disabled = true; });
     return;
   }
 
   savedFish.forEach((data) => {
-    if (!data?.name || !FISH_TYPES[data.typeKey]) return;
     createFish(data.name, data.typeKey, null, data, false);
   });
   saveCurrentAquarium();
@@ -445,6 +480,8 @@ function showAquarium(owner) {
   if (isViewingOwnAquarium()) saveCurrentAquarium();
   viewedUser = owner;
   const isOwn = owner.key === currentUser.key;
+  currentClassId = storageGet(selectedClassKey(owner.key)) || DEFAULT_CLASS_ID;
+  refreshClassrooms(owner.key);
   const classroom = getCurrentClassroom();
   applyClassroomTheme();
   aquariumTitle.textContent = isOwn ? `${classroom.name} Akvaryumu` : `${owner.displayName} · ${classroom.name}`;
@@ -474,13 +511,13 @@ function switchClassroom(classId) {
   viewStatus.lastChild.textContent = ` ${classroom.name}`;
   setOwnerControlsEnabled(true);
   loadAquarium(currentUser);
+  void flushChanges();
   previousFrame = performance.now();
 }
 
 function enterApp(userKey, displayName) {
   currentUser = { key: userKey, displayName };
   currentClassId = storageGet(selectedClassKey(userKey)) || DEFAULT_CLASS_ID;
-  storageSet(SESSION_KEY, userKey);
   currentUserEl.textContent = displayName;
   userInitialEl.textContent = displayName.charAt(0).toLocaleUpperCase('tr-TR');
   authScreen.classList.add('is-hidden');
@@ -490,67 +527,26 @@ function enterApp(userKey, displayName) {
   showOwnAquarium();
 }
 
-function logout() {
+async function logout() {
+  ++visitRequest;
   saveCurrentAquarium();
+  if (!await flushChanges() && !window.confirm('Kaydedilemeyen değişiklikler var. Yine de çıkılsın mı?')) return;
+  try { await api('logout', {}); }
+  catch { storageWarning.textContent = 'Çıkış tamamlanamadı.'; storageWarning.hidden = false; return; }
   clearAquarium();
   currentUser = null;
   viewedUser = null;
   currentClassId = DEFAULT_CLASS_ID;
-  storageRemove(SESSION_KEY);
+  dirty = false;
+  conflict = false;
+  ownState = {};
+  visitState = {};
+  storageWarning.hidden = true;
   gameShell.classList.add('is-hidden');
   authScreen.classList.remove('is-hidden');
   authPasswordInput.value = '';
   authError.textContent = '';
   authUsernameInput.focus();
-}
-
-function createFoodPellets(count = 1, centerX = null, ownerFishId = null) {
-  for (let index = 0; index < count; index += 1) {
-    const element = document.createElement('span');
-    element.className = 'feed-pellet';
-    const x = centerX === null ? 12 + Math.random() * 76 : Math.max(8, Math.min(92, centerX - 8 + Math.random() * 16));
-    const pellet = {
-      id: createId(), element, x, y: 4 + Math.random() * 7,
-      sinkSpeed: 2.4 + Math.random() * 2,
-      drift: -0.28 + Math.random() * 0.56,
-      bornAt: performance.now(), ownerFishId, claimedBy: ownerFishId,
-    };
-    foodPellets.push(pellet);
-    aquarium.appendChild(element);
-  }
-}
-
-function removePellet(pellet) {
-  const index = foodPellets.indexOf(pellet);
-  if (index !== -1) foodPellets.splice(index, 1);
-  fishList.forEach((fish) => {
-    if (fish.targetFoodId === pellet.id) fish.targetFoodId = null;
-  });
-  pellet.element.remove();
-}
-
-function rewardFish(fish) {
-  fish.lastFedAt = Date.now();
-  fish.health = Math.min(100, fish.health + 35);
-  recordDailyFeeding(fish);
-  saveCurrentAquarium();
-  updateHud();
-}
-
-function recordDailyFeeding(fish) {
-  const today = getDayKey();
-  if (fish.lastGrowthFeedDay === today) return;
-
-  fish.dailyFeedStreak = fish.lastGrowthFeedDay === today - 1 ? fish.dailyFeedStreak + 1 : 1;
-  fish.lastGrowthFeedDay = today;
-
-  if (fish.dailyFeedStreak < getGrowthDaysNeeded(fish)) return;
-
-  const growthAmount = getGrowthAmount(fish);
-  fish.growthLevel += 1;
-  fish.dailyFeedStreak = 0;
-  fish.targetSize = Math.min(MAX_SIZE, fish.targetSize + growthAmount);
-  fish.speed = Math.min(5.4, fish.speed + 0.06);
 }
 
 function updateFishGrowth(fish, delta) {
@@ -564,131 +560,72 @@ function getStudentStatus(fish) {
   return 'Bugün bekliyor';
 }
 
-function renderStudentList() {
-  if (!studentListEl) return;
-  studentListEl.replaceChildren();
-
-  if (fishList.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'student-empty';
-    empty.textContent = 'Öğrenci ekleyince balıkları burada görünecek.';
-    studentListEl.appendChild(empty);
-    return;
-  }
-
-  fishList.forEach((fish) => {
-    const item = document.createElement('div');
-    item.className = 'student-item';
-    item.dataset.fishId = fish.id;
-
-    const type = FISH_TYPES[fish.typeKey];
-    const todayFed = fish.lastGrowthFeedDay === getDayKey();
-    const daysNeeded = getGrowthDaysNeeded(fish);
-    const streak = Math.min(fish.dailyFeedStreak, daysNeeded);
-    const todayTasks = fish.completedTasks?.[getTaskDayKey()] ?? {};
-
-    const name = document.createElement('strong');
-    name.textContent = getStudentLabel(fish);
-
-    const meta = document.createElement('span');
-    meta.textContent = `${type.name} · ${getStudentStatus(fish)}`;
-
-    const progress = document.createElement('small');
-    progress.textContent = `Büyüme: ${streak}/${daysNeeded} gün`;
-
-    const action = document.createElement('em');
-    action.textContent = todayFed ? 'Tamam' : 'Yem ver';
-    action.className = 'student-feed';
-
-    const tasks = document.createElement('div');
-    tasks.className = 'task-row';
-    TASK_TYPES.forEach((task) => {
-      const taskButton = document.createElement('button');
-      taskButton.type = 'button';
-      taskButton.className = 'task-button';
-      taskButton.dataset.task = task.key;
-      taskButton.disabled = !isViewingOwnAquarium() || Boolean(todayTasks[task.key]);
-      taskButton.textContent = todayTasks[task.key] ? `${task.label} ✓` : task.label;
-      tasks.appendChild(taskButton);
+function createStudentRow(fish) {
+  const item = document.createElement('div');
+  item.className = 'student-item';
+  item.dataset.fishId = fish.id;
+  const name = document.createElement('strong');
+  name.textContent = getStudentLabel(fish);
+  const meta = document.createElement('span');
+  const progress = document.createElement('small');
+  item.append(name, meta, progress);
+  if (isViewingOwnAquarium()) {
+    const issueCode = document.createElement('button');
+    issueCode.type = 'button';
+    issueCode.className = 'issue-code';
+    issueCode.textContent = 'Giriş kodu oluştur';
+    const output = document.createElement('output');
+    issueCode.addEventListener('click', async () => {
+      const classId = currentClassId;
+      issueCode.disabled = true;
+      try {
+        saveCurrentAquarium();
+        if (!await flushChanges()) throw new Error('Önce sınıf kaydı tamamlanmalı.');
+        if (!item.isConnected) return;
+        const result = await api('student-code', {classId, fishId: fish.id});
+        output.textContent = result.code;
+        issueCode.textContent = 'Kodu yenile';
+      } catch (error) {
+        output.textContent = error.message;
+      } finally {
+        issueCode.disabled = false;
+      }
     });
-
-    item.append(name, meta, progress, action, tasks);
-    studentListEl.appendChild(item);
-  });
-}
-
-function feedFish(fish, reward = false) {
-  if (!fish?.alive || !isViewingOwnAquarium()) return;
-  if (fish.lastGrowthFeedDay === getDayKey()) return;
-  if (reward) fish.rewardGlowUntil = performance.now() + REWARD_GLOW_MS;
-  createFoodPellets(1, fish.x, fish.id);
-}
-
-function rewardTask(fish, taskKey) {
-  if (!fish?.alive || !TASK_TYPES.some((task) => task.key === taskKey) || !isViewingOwnAquarium()) return;
-  const dayKey = getTaskDayKey();
-  fish.completedTasks[dayKey] = fish.completedTasks[dayKey] ?? {};
-  if (fish.completedTasks[dayKey][taskKey]) return;
-  fish.completedTasks[dayKey][taskKey] = true;
-  fish.rewardGlowUntil = performance.now() + REWARD_GLOW_MS;
-  feedFish(fish, true);
-  saveCurrentAquarium();
-  updateHud();
-}
-
-function updatePellets(now, delta) {
-  [...foodPellets].forEach((pellet) => {
-    pellet.y += pellet.sinkSpeed * delta;
-    pellet.x += pellet.drift * delta;
-    pellet.element.style.left = `${pellet.x}%`;
-    pellet.element.style.top = `${pellet.y}%`;
-    pellet.element.style.transform = `translate(-50%, -50%) rotate(${pellet.y * 5}deg)`;
-    if (pellet.y > 84 || now - pellet.bornAt > 18000) removePellet(pellet);
-  });
-}
-
-function getNearestPellet(fish) {
-  const currentTarget = foodPellets.find((pellet) => pellet.id === fish.targetFoodId && (!pellet.ownerFishId || pellet.ownerFishId === fish.id));
-  if (currentTarget) {
-    return { pellet: currentTarget, distance: Math.hypot(currentTarget.x - fish.x, (currentTarget.y - fish.y) * 1.25) };
+    item.append(issueCode, output);
   }
+  studentListEl.appendChild(item);
+  return {item, meta, progress};
+}
 
-  const nearest = foodPellets.reduce((candidate, pellet) => {
-    if (pellet.ownerFishId && pellet.ownerFishId !== fish.id) return candidate;
-    if (pellet.claimedBy && pellet.claimedBy !== fish.id) return candidate;
-    const distance = Math.hypot(pellet.x - fish.x, (pellet.y - fish.y) * 1.25);
-    return !candidate || distance < candidate.distance ? { pellet, distance } : candidate;
-  }, null);
-  if (nearest) {
-    nearest.pellet.claimedBy = fish.id;
-    fish.targetFoodId = nearest.pellet.id;
+function setText(element, value) {
+  if (element.textContent !== value) element.textContent = value;
+}
+
+function updateStudentRow(fish, today) {
+  const row = fish.row ??= createStudentRow(fish);
+  const fed = fish.lastGrowthFeedDay === today;
+  const hidden = waitingOnly.checked && (fed || !fish.alive);
+  if (row.item.hidden !== hidden) row.item.hidden = hidden;
+  if (hidden) return false;
+
+  const status = getStudentStatus(fish);
+  setText(row.meta, FISH_TYPES[fish.typeKey].name + ' · ' + status);
+  const days = getGrowthDaysNeeded(fish);
+  setText(row.progress, 'Büyüme: ' + Math.min(fish.dailyFeedStreak, days) + '/' + days + ' gün');
+  return true;
+}
+
+function renderStudentList() {
+  const today = getDayKey();
+  let visible = 0;
+  for (const fish of fishList) {
+    if (updateStudentRow(fish, today)) visible++;
   }
-  return nearest;
+  studentEmpty.hidden = visible > 0;
+  if (!visible) setText(studentEmpty, fishList.length ? 'Bugün yem bekleyen öğrenci kalmadı.' : 'Bu sınıfta henüz öğrenci yok.');
 }
 
 function swimFish(fish, now, delta) {
-  const foodTarget = getNearestPellet(fish);
-  if (foodTarget) {
-    const { pellet, distance } = foodTarget;
-    const dx = pellet.x - fish.x;
-    const dy = pellet.y - fish.y;
-    const horizontalDistance = Math.max(Math.abs(dx), 0.01);
-    const verticalDistance = Math.max(Math.abs(dy), 0.01);
-    if (Math.abs(dx) > 0.35) fish.direction = dx > 0 ? 1 : -1;
-    fish.x += (dx / horizontalDistance) * Math.min(horizontalDistance, fish.speed * 1.65 * delta);
-    fish.y += (dy / verticalDistance) * Math.min(verticalDistance, fish.speed * 1.55 * delta);
-    fish.x = Math.max(7, Math.min(93, fish.x));
-    fish.y = Math.max(5, Math.min(76, fish.y));
-    fish.element.classList.toggle('eating', distance < 13);
-    if (distance < 3.2) {
-      removePellet(pellet);
-      rewardFish(fish);
-      fish.element.classList.remove('eating');
-    }
-    return;
-  }
-
-  fish.element.classList.remove('eating');
   if (now > fish.nextTurn) {
     if (Math.random() > 0.55) fish.direction *= -1;
     fish.verticalSpeed = -0.85 + Math.random() * 1.7;
@@ -710,7 +647,6 @@ function animate(now) {
   const delta = Math.min((now - previousFrame) / 1000, 0.04);
   previousFrame = now;
   if (currentUser) {
-    updatePellets(now, delta);
     fishList.forEach((fish) => {
       if (!fish.alive) return;
       if (isViewingOwnAquarium()) {
@@ -739,7 +675,6 @@ authTabs.forEach((tab) => tab.addEventListener('click', () => setAuthMode(tab.da
 authForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   const displayName = authUsernameInput.value.trim();
-  const userKey = normalizeUsername(displayName);
   const password = authPasswordInput.value;
   authError.textContent = '';
 
@@ -749,39 +684,31 @@ authForm.addEventListener('submit', async (event) => {
   }
 
   authSubmitButton.disabled = true;
-  const accounts = getAccounts();
-  const passwordHash = await hashPassword(password);
-
-  if (authMode === 'register') {
-    if (accounts[userKey]) {
-      authError.textContent = 'Bu kullanıcı adı zaten kayıtlı.';
-      authSubmitButton.disabled = false;
-      return;
-    }
-    accounts[userKey] = { displayName, passwordHash, createdAt: Date.now() };
-    storageSet(ACCOUNTS_KEY, JSON.stringify(accounts));
-    enterApp(userKey, displayName);
-  } else {
-    const account = accounts[userKey];
-    if (!account || account.passwordHash !== passwordHash) {
-      authError.textContent = 'Kullanıcı adı veya şifre hatalı.';
-      authSubmitButton.disabled = false;
-      return;
-    }
-    enterApp(userKey, account.displayName);
+  try {
+    await api(authMode, {displayName, password});
+    await openSession(password);
+    authPasswordInput.value = '';
+  } catch (error) {
+    authError.textContent = error.message;
+  } finally {
+    authSubmitButton.disabled = false;
   }
-
-  authSubmitButton.disabled = false;
-  authPasswordInput.value = '';
 });
 
 logoutButton.addEventListener('click', logout);
-viewMemberButton.addEventListener('click', () => {
-  const userKey = memberSelect.value;
-  const account = getAccounts()[userKey];
-  if (account) showAquarium({ key: userKey, displayName: account.displayName });
+viewMemberButton.addEventListener('click', async () => {
+  const request = ++visitRequest;
+  try {
+    const account = await api('visit/' + encodeURIComponent(memberSelect.value));
+    if (request !== visitRequest || !currentUser) return;
+    visitState = account.state;
+    showAquarium(account);
+  } catch (error) {
+    storageWarning.textContent = error.message;
+    storageWarning.hidden = false;
+  }
 });
-returnOwnButton.addEventListener('click', showOwnAquarium);
+returnOwnButton.addEventListener('click', () => { ++visitRequest; showOwnAquarium(); });
 
 classSelect.addEventListener('change', () => {
   if (!isViewingOwnAquarium()) return;
@@ -815,40 +742,25 @@ fishForm.addEventListener('submit', (event) => {
   fishNameInput.focus();
 });
 
-feedAllButton.addEventListener('click', () => {
-  if (!isViewingOwnAquarium()) return;
-  fishList.filter((fish) => fish.alive && fish.lastGrowthFeedDay !== getDayKey()).forEach((fish) => feedFish(fish));
+waitingOnly.addEventListener('change', renderStudentList);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) saveCurrentAquarium();
 });
 
-studentListEl.addEventListener('click', (event) => {
-  const item = event.target.closest('.student-item');
-  if (!item) return;
-  const fish = fishList.find((candidate) => candidate.id === item.dataset.fishId);
-  const taskButton = event.target.closest('[data-task]');
-  if (taskButton) {
-    rewardTask(fish, taskButton.dataset.task);
-    return;
+async function openSession(password) {
+  const account = await api('me');
+  ownState = account.state;
+  revision = account.revision;
+  members = new Map(account.members.map(member => [member.key, member]));
+  if (password && !revision) {
+    try { await importLegacyState(account.key, password); }
+    catch { window.alert('Eski tarayıcı kaydı okunamadı. Kaynak veriler tarayıcınızda korunuyor.'); }
   }
-  if (event.target.closest('.student-feed')) feedFish(fish);
-});
-
-aquarium.addEventListener('click', (event) => {
-  if (!isViewingOwnAquarium()) return;
-  const fishElement = event.target.closest('.fish');
-  if (!fishElement) return;
-  const fish = fishList.find((item) => item.id === fishElement.dataset.fishId);
-  feedFish(fish);
-});
-
-window.addEventListener('beforeunload', saveCurrentAquarium);
-
-function restoreSession() {
-  const userKey = storageGet(SESSION_KEY);
-  if (!userKey) return;
-  const account = getAccounts()[userKey];
-  if (account) enterApp(userKey, account.displayName);
-  else storageRemove(SESSION_KEY);
+  enterApp(account.key, account.displayName);
 }
 
-restoreSession();
+openSession().catch(error => {
+  if (error.status !== 401) authError.textContent = 'Uygulama sunucusuna bağlanılamadı.';
+});
 requestAnimationFrame(animate);
